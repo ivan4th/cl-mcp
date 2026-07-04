@@ -205,7 +205,7 @@ then clean up."
           (ok (string= before (fs-read-file path))))))))
 
 (deftest lisp-edit-form-read-eval-disabled
-  (testing "read-time evaluation is disabled when parsing source"
+  (testing "#. in the source file is parsed but never evaluated"
     (let* ((flag-path (project-path "tests/tmp/read-eval-flag"))
            (content
              (format nil
@@ -223,17 +223,16 @@ then clean up."
            (with-temp-file "tests/tmp/edit-form-read-eval.lisp"
              content
              (lambda (path)
-               (let ((before (fs-read-file path)))
-                 (ok (handler-case
-                         (progn
-                           (lisp-edit-form :file-path path
-                                           :form-type "defun"
-                                           :form-name "target"
-                                           :operation "replace"
-                                           :content "(defun target () :updated)")
-                           nil)
-                       (error () t)))
-                 (ok (string= before (fs-read-file path)))
+               (lisp-edit-form :file-path path
+                               :form-type "defun"
+                               :form-name "target"
+                               :operation "replace"
+                               :content "(defun target () :updated)")
+               (let ((after (fs-read-file path)))
+                 ;; the edit applies, the #. form survives verbatim,
+                 ;; and the read-time side effect never runs
+                 (ok (search ":updated" after))
+                 (ok (search "#.(progn" after))
                  (ok (not (probe-file flag-path))))))
         (ignore-errors (delete-file flag-path))))))
 

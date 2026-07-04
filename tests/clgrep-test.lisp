@@ -65,17 +65,20 @@
             (ok (string-equal form-type "defparameter")
                 (format nil "Expected defparameter but got ~A" form-type)))))))
   (testing "clgrep-search with vector form-types filters rare form types correctly"
-    ;; Test with defmethod which has only 2 occurrences in the project
-    ;; This would have returned thousands of results before the fix
+    ;; Test with defmethod which has only a handful of occurrences in
+    ;; the project. This would have returned thousands of results
+    ;; before the fix.
     (let ((*project-root* (asdf:system-source-directory :cl-mcp)))
       (let ((results (clgrep-search "." :path "."
                                     :recursive t
                                     :form-types #("defmethod"))))
         (ok (listp results))
-        ;; Should find defmethod results (there are exactly 2 defmethod forms)
-        ;; Each form may have multiple line matches, but all should be defmethod
+        ;; Each defmethod form may have multiple line matches, but all
+        ;; should be defmethod, and the total should stay far below the
+        ;; unfiltered count (the cap tracks the handful of defmethods
+        ;; in this repo -- bump it if legitimate ones are added)
         (ok (> (length results) 0) "Should find at least one defmethod")
-        (ok (< (length results) 20) "Should not return excessive results")
+        (ok (< (length results) 60) "Should not return excessive results")
         ;; All results must be defmethod
         (dolist (r results)
           (let ((form-type (cdr (assoc :form-type r))))

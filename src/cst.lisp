@@ -66,11 +66,18 @@ or the readtable is not found."
         (when (and find-fn (fboundp find-fn))
           (funcall find-fn designator))))))
 
+(defun %sharpsign-dot-no-eval (stream subchar arg)
+  (declare (ignore subchar arg))
+  ;; same policy as EVALUATE-EXPRESSION on PARSE-RESULT-CLIENT below:
+  ;; parse #.EXPR as the unevaluated EXPR, never run code from the file
+  (read stream t nil t))
+
 (defun %read-remaining-with-cl-reader (stream nodes custom-readtable)
   "Read remaining forms from STREAM using standard CL reader with CUSTOM-READTABLE.
 Returns the complete list of nodes (including previously collected NODES)."
-  (let ((*readtable* custom-readtable)
+  (let ((*readtable* (copy-readtable custom-readtable))
         (*read-eval* nil))
+    (set-dispatch-macro-character #\# #\. #'%sharpsign-dot-no-eval)
     (loop
       (let ((start-pos (file-position stream)))
         ;; Skip whitespace
@@ -121,6 +128,14 @@ Returns the complete list of nodes (including previously collected NODES)."
                      :start-line (%pos->line start)
                      :end-line (%pos->line end)))))
 
+(defmethod eclector.reader:evaluate-expression ((client parse-result-client)
+                                                expression)
+  ;; Never execute code from parsed files: represent #.EXPR by the
+  ;; unevaluated EXPR. The CST is used for reading and editing source
+  ;; text, so the read-time value is irrelevant, while evaluating it
+  ;; would run arbitrary code from the file being parsed.
+  expression)
+
 (defun parse-top-level-forms (text &key readtable)
   "Parse TEXT into CST-NODE values. When READTABLE is provided, use that named readtable."
   (let ((*line-table* (%build-line-table text)))
@@ -131,7 +146,10 @@ Returns the complete list of nodes (including previously collected NODES)."
                 (%read-remaining-with-cl-reader stream nil custom-rt))
               (error "Readtable ~S not found." readtable)))
         (let ((*readtable* (copy-readtable))
-              (*read-eval* nil)
+              ;; T so that eclector's SHARPSIGN-DOT reaches
+              ;; EVALUATE-EXPRESSION, which is overridden above to
+              ;; return the expression UNEVALUATED
+              (*read-eval* t)
               (nodes '())
               (client (make-instance 'parse-result-client)))
           (with-input-from-string (stream text)
