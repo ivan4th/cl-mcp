@@ -15,3 +15,4 @@
 .mcp.json
 tmp-integration-write.txt
 tmp-tools-write.txt
+tests/tmp-fs-write.txt
