@@ -13,12 +13,61 @@
                 #:make-ht #:result #:text-content)
   (:import-from #:cl-mcp/src/tools/define-tool
                 #:define-tool)
-  (:export #:repl-eval #:*default-eval-package*))
+  (:export #:repl-eval #:*default-eval-package* #:*eval-dispatcher*))
 
 (in-package #:cl-mcp/src/repl)
 
 (defparameter *default-eval-package* (find-package :cl-user)
   "Default package in which `repl-eval` evaluates forms.")
+
+(defvar *eval-dispatcher* nil
+  "When non-nil, a function of one argument (a thunk) that dispatches
+evaluation to the appropriate thread. The function should call the thunk
+and return its result (multiple values supported).
+When nil, cl-async-repl or the cs-io lws event loop is auto-discovered
+at eval time.")
+
+(defun %find-async-repl-dispatcher ()
+  "If cl-async-repl's event thread is running, return a dispatcher function
+that routes evaluation through it via SYNC-ACTION.
+Returns NIL otherwise."
+  (let ((pkg (find-package :cl-async-repl)))
+    (when pkg
+      (let ((running-p-sym (find-symbol "EVENT-THREAD-RUNNING-P" pkg))
+            (sync-action-sym (find-symbol "SYNC-ACTION" pkg)))
+        (when (and running-p-sym
+                   sync-action-sym
+                   (fboundp running-p-sym)
+                   (fboundp sync-action-sym)
+                   (funcall running-p-sym))
+          (let ((sync-action (symbol-function sync-action-sym)))
+            (lambda (thunk)
+              (funcall sync-action thunk))))))))
+
+(defun %find-lws-repl-dispatcher ()
+  "If the cs-io lws event loop is running, return a dispatcher function
+that routes evaluation through the loop thread via LWS-REPL-DISPATCH
+\(which also pumps the event loop after the form runs).
+Returns NIL otherwise."
+  (let ((pkg (find-package :cs-io)))
+    (when pkg
+      (let ((running-p-sym (find-symbol "LWS-EVENT-THREAD-RUNNING-P" pkg))
+            (dispatch-sym (find-symbol "LWS-REPL-DISPATCH" pkg)))
+        (when (and running-p-sym
+                   dispatch-sym
+                   (fboundp running-p-sym)
+                   (fboundp dispatch-sym)
+                   (funcall running-p-sym))
+          (let ((dispatch (symbol-function dispatch-sym)))
+            (lambda (thunk)
+              (funcall dispatch thunk))))))))
+
+(defun %get-eval-dispatcher ()
+  "Return the active eval dispatcher, or #'funcall if none is available."
+  (or *eval-dispatcher*
+      (%find-async-repl-dispatcher)
+      (%find-lws-repl-dispatcher)
+      #'funcall))
 
 (declaim (inline %read-all))
 (defun %read-all (string allow-read-eval)
@@ -117,11 +166,9 @@ Removes ANSI escape sequences and other control chars except tab, newline, carri
     (if syms
         (progv (nreverse syms) (nreverse vals)
           ;; Ensure warnings are emitted within this dynamic extent.
-          (sb-ext::with-compilation-unit (:override t
-                                          :source-namestring "repl-eval")
+          (sb-ext::with-compilation-unit (:override t)
             (funcall thunk)))
-        (sb-ext::with-compilation-unit (:override t
-                                        :source-namestring "repl-eval")
+        (sb-ext::with-compilation-unit (:override t)
           (funcall thunk))))
   #-sbcl
   (funcall thunk))
@@ -187,26 +234,28 @@ ERROR-CONTEXT is a plist with structured error info when an error occurs, NIL ot
               nil))))
 
 (defun %repl-eval-with-timeout (thunk timeout-seconds)
-  (if (and timeout-seconds (plusp timeout-seconds))
-      (let* ((result-box nil)
-             (worker (bordeaux-threads:make-thread
-                      (lambda ()
-                        (setf result-box (multiple-value-list (funcall thunk))))
-                      :name "mcp-repl-eval")))
-        (loop repeat (ceiling (/ timeout-seconds 0.05d0))
-              when (not (bordeaux-threads:thread-alive-p worker))
-              do (return-from %repl-eval-with-timeout (values-list result-box))
-              do (sleep 0.05d0))
-        ;; timed out
-        ;; Avoid destroying a thread that already exited while we were checking.
-        (when (bordeaux-threads:thread-alive-p worker)
-          (bordeaux-threads:destroy-thread worker))
-        (values (format nil "Evaluation timed out after ~,2F seconds" timeout-seconds)
-                :timeout
-                ""
-                ""
-                nil))
-      (funcall thunk)))
+  (let ((dispatch (%get-eval-dispatcher)))
+    (flet ((call-thunk () (funcall dispatch thunk)))
+      (if (and timeout-seconds (plusp timeout-seconds))
+          (let* ((result-box nil)
+                 (worker (bordeaux-threads:make-thread
+                          (lambda ()
+                            (setf result-box (multiple-value-list (call-thunk))))
+                          :name "mcp-repl-eval")))
+            (loop repeat (ceiling (/ timeout-seconds 0.05d0))
+                  when (not (bordeaux-threads:thread-alive-p worker))
+                  do (return-from %repl-eval-with-timeout (values-list result-box))
+                  do (sleep 0.05d0))
+            ;; timed out
+            ;; Avoid destroying a thread that already exited while we were checking.
+            (when (bordeaux-threads:thread-alive-p worker)
+              (bordeaux-threads:destroy-thread worker))
+            (values (format nil "Evaluation timed out after ~,2F seconds" timeout-seconds)
+                    :timeout
+                    ""
+                    ""
+                    nil))
+          (call-thunk)))))
 
 (defun repl-eval (input &key (package *default-eval-package*)
                              (print-level nil) (print-length nil)
