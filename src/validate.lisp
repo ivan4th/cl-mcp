@@ -87,7 +87,11 @@
      (values nil nil))
     ((and (char= ch #\#) next (char= next #\|))
      (incf (scan-state-block-depth state))
-     (values nil t))
+     (values nil 1))
+    ((and (char= ch #\#) next (char= next #\\))
+     ;; Character literal: #\X — consume the backslash AND the literal
+     ;; character so that e.g. #\[ is not treated as an opening bracket.
+     (values nil 2))
     ((or (char= ch #\() (char= ch #\[) (char= ch #\{))
      (setf (scan-state-stack state)
            (%scan-parens-push-open (scan-state-stack state)
@@ -140,8 +144,8 @@ Keys: :ok (boolean), :kind (string|nil), :expected, :found, :offset, :line, :col
                  (when err
                    (return-from %scan-parens err))
                  (when consumed
-                   (incf idx)
-                   (incf (scan-state-col state))))))
+                   (incf idx consumed)
+                   (incf (scan-state-col state) consumed)))))
             (%scan-advance-position state ch))
     (when (scan-state-stack state)
       (destructuring-bind (ch l c off) (pop (scan-state-stack state))

@@ -49,6 +49,20 @@
     (let ((res (lisp-check-parens :code "(format nil \"(\") ; )\n(list 1 2)")))
       (ok (%ok? res)))))
 
+(deftest lisp-check-parens-ignores-character-literals
+  (testing "bracket character literals are not treated as brackets"
+    (ok (%ok? (lisp-check-parens :code "(find #\\[ path)")))
+    (ok (%ok? (lisp-check-parens :code "(find #\\] path)")))
+    (ok (%ok? (lisp-check-parens :code "(find #\\( path)")))
+    (ok (%ok? (lisp-check-parens :code "(find #\\) path)")))
+    (ok (%ok? (lisp-check-parens :code "(find #\\{ path)")))
+    (ok (%ok? (lisp-check-parens :code "(find #\\} path)")))
+    ;; backslash and double-quote character literals
+    (ok (%ok? (lisp-check-parens :code "(find #\\\\ path)")))
+    (ok (%ok? (lisp-check-parens :code "(find #\\\" path)")))
+    ;; named character literals (only first char matters for scanner)
+    (ok (%ok? (lisp-check-parens :code "(char= ch #\\Space)")))))
+
 (deftest lisp-check-parens-too-large-returns-nil
   (testing "too large input returns ok as nil (boolean false)"
     (let ((*check-parens-max-bytes* 1))
